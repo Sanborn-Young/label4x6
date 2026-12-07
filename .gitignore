@@ -1,0 +1,15 @@
+# Never commit real labels - they contain names and addresses
+*.pdf
+*.png
+*.jpg
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# PyInstaller
+build/
+dist/
+*.spec
