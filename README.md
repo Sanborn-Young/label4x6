@@ -5,29 +5,37 @@ true **4 x 6 inch** label and prints it, with special care for thermal label
 printers (≈203 dpi).
 
 Carriers and marketplaces often hand you a label on a full letter-size page,
-sideways, sometimes with extra stickers or instructions on the same sheet.
-`label4x6` finds the label, stands it upright, and puts it on a 4x6 page at
-100% scale, so barcodes print at their real size.
+sideways, sometimes with extra stickers on the same sheet. `label4x6` finds the
+label, stands it upright, and puts it on a 4x6 page at 100% scale, so barcodes
+print at their real size.
+
+![label4x6 main window](docs/screenshot.png)
+
+*A sideways return label on a letter-size page (left), cropped and turned
+upright on a 4x6 page (right). All names, addresses, numbers and barcodes in
+this screenshot are sample data.*
 
 ## Features
 
-- **Open any label PDF** and see the original page next to the 4x6 result.
-- **Automatic crop:** finds the inked area of the page. If the sheet holds
-  separate blocks (for example a label plus a battery sticker), it picks the
-  largest one.
+- **Side-by-side preview:** the original page on the left, the 4x6 result on the right.
+- **Automatic crop:** finds the label on the page. If the sheet holds separate
+  blocks (for example a label plus a battery warning sticker), it picks the
+  label and outlines the other blocks in blue.
 - **Adjustable crop:** drag the red box's edges or corners, drag inside it to
-  move it, draw a new box, or click one of the blue detected blocks to choose it.
+  move it, draw a new box, or click a blue box to use that block instead.
 - **Automatic rotation** from the direction of the text, with a manual override
-  and a ↻ Turn button.
-- **True size by default:** the label isn't enlarged unless you tick
-  *Enlarge to fill*.
-- **Print straight from the app** to any installed printer. Label and thermal
-  printers are picked first.
-  - The label is drawn at the printer's exact resolution (for example
-    812 x 1218 dots at 203 dpi).
-  - It prints in pure black and white with no smoothing, so barcodes stay crisp
-    and scannable.
-  - **Properties…** opens your printer driver's own settings (paper size, darkness, and so on).
+  and a **↻ Turn** button.
+- **True size by default:** the label isn't enlarged unless you tick *Enlarge to fill*.
+- **Print preview** shows exactly what goes to the printer:
+  - the black-and-white bitmap at the printer's own resolution (for example
+    812 x 1218 dots at 203 dpi), which you can magnify to see the actual dots
+  - where it lands on the paper, with the paper size, printable area and scale
+  - a warning if the driver's paper size is wrong
+- **Live printer status:** shows whether the printer is ready, offline, out of
+  paper or has its cover open, and lists jobs already waiting in the Windows
+  queue so you can delete them before they print too.
+- **Crisp barcodes:** prints in pure black and white with no smoothing, the way
+  thermal print heads need it.
 - **Save 4x6 PDF:** saves the result as a vector PDF with an auto-numbered filename.
 
 ## Requirements
@@ -39,38 +47,60 @@ sideways, sometimes with extra stickers or instructions on the same sheet.
 
 ## Install
 
-```
-git clone https://github.com/Sanborn-Young/label4x6.git
-cd label4x6
-pip install -r requirements.txt
-```
+1. Install Python from <https://www.python.org/downloads/>. Tick
+   **"Add python.exe to PATH"** during setup.
+2. Download this project, either with **Code ▸ Download ZIP** on this page (then
+   unzip it) or with git:
+   ```
+   git clone https://github.com/Sanborn-Young/label4x6.git
+   ```
+3. Open a terminal in the project folder and install the packages:
+   ```
+   pip install -r requirements.txt
+   ```
 
-## Use
+## How to use
+
+Start the program:
 
 ```
 python label4x6.py
 ```
 
-or open a file straight away:
+or open a label straight away:
 
 ```
 python label4x6.py "my return label.pdf"
 ```
 
-1. Click **Open PDF…** and choose your label.
-2. Check the red box on the left. Adjust it if needed.
-3. Check the 4x6 preview on the right. Use **Rotate** or **↻ Turn** if it's sideways.
-4. Choose your printer. The first time, click **Properties…** and set the paper
-   size to 4x6 in (100 x 150 mm).
-5. Click **Print**.
+Then:
+
+1. **Open PDF…** and choose your label. If the file has several pages, use
+   **Page** to pick the one with the label.
+2. **Check the crop (left side).** The red box is what will print, and anything
+   greyed out is left off.
+   - If it's wrong, drag the box's edges or corners, or click one of the blue boxes.
+   - **Auto crop** goes back to the automatic choice.
+   - **Whole page ink** takes everything printed on the page.
+3. **Check the 4x6 result (right side).** If it's sideways or upside down, use
+   **↻ Turn** or choose an angle under **Rotate**.
+4. **Choose your printer** at the bottom left. The dot next to it shows whether
+   it's ready. The first time, click **Properties…** and set the paper size to
+   **4 x 6 in (100 x 150 mm)**.
+5. Click **Print…** to open the print preview. Check the paper size, the scale
+   (it should say 100%) and any jobs already waiting. Then click **Print**.
+
+Or click **Save 4x6 PDF…** to keep a copy of the label.
 
 ## Tips for thermal printers
 
-- If the printer's paper size is smaller than 4x6, the label is shrunk to fit,
-  and the status bar shows the percentage. Set the paper to 4x6 in
-  **Properties…** to print at full size.
+- If the preview's scale is below 100%, the printer driver's paper is smaller
+  than 4x6. Set it to 4x6 in **Properties…**.
+- If the printer shows **OFFLINE**, check that it's switched on and connected.
+  If you print anyway, the job waits in the Windows queue and prints when the
+  printer comes back.
 - If the print looks too light or too heavy, change the black/white cut-off
-  (`v > 160`) in `print_doc()` inside `label4x6.py`. A lower number gives
+  (`v > 160`) in `prepare_print()` inside `label4x6.py`. A lower number gives
   lighter, thinner lines and a higher number gives darker, heavier ones.
 
 ## Optional: build a standalone .exe
@@ -86,8 +116,9 @@ about 40 MB, but it takes a few seconds longer to start.
 ## Privacy
 
 Label PDFs contain names and addresses. This tool works only on your own
-computer and sends nothing anywhere. `.gitignore` excludes `*.pdf` so you don't
-commit a real label by accident.
+computer and sends nothing anywhere. `.gitignore` excludes PDFs and images
+(except the sample screenshot in `docs/`) so you don't commit a real label by
+accident.
 
 ## License
 

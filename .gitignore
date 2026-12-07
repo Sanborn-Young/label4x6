@@ -2,6 +2,11 @@
 *.pdf
 *.png
 *.jpg
+# ...except the cleaned sample screenshot for the README
+!docs/screenshot.png
+
+# Originals and before-cleaning copies
+archive/
 
 # Python
 __pycache__/

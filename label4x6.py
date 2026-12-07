@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""label4x6 - Tkinter front end: pick a label PDF, adjust the crop, preview the 4x6 result, print it.
+"""label4x6 - Tkinter front end: pick a label PDF, adjust the crop, print preview
+(exact printer bitmap) with live printer-offline status.
 
 Crops a label PDF to its inked area, stands it upright (from text direction),
 and places it on a 4.00 x 6.00 inch page at 100% scale (vector, via PyMuPDF).
@@ -161,26 +162,75 @@ def printer_properties(hwnd, name, devmode):
         win32print.ClosePrinter(h)
 
 
-def print_doc(doc, printer, devmode, title):
-    """Render each 4x6 page at printer DPI and print it at true size, centered."""
+# Windows printer status bits (winspool.h)
+STATUS_BITS = [
+    (0x00000080, "offline"), (0x00001000, "not available"), (0x00000002, "error"),
+    (0x00000010, "out of paper"), (0x00000040, "paper problem"), (0x00000008, "paper jam"),
+    (0x00400000, "door/cover open"), (0x00100000, "needs attention"),
+    (0x00000001, "paused"), (0x00000004, "deleting a job"),
+]
+ATTR_WORK_OFFLINE = 0x400
+
+
+def printer_state(name):
+    """Ask Windows about the printer. Returns dict: offline, problems, jobs.
+    (Windows learns a USB printer is off when its port goes away; it can
+    take a few seconds to notice after power is switched.)"""
+    import win32print
+    h = win32print.OpenPrinter(name)
+    try:
+        info = win32print.GetPrinter(h, 2)
+        jobs = [(j["JobId"], j["pDocument"] or "?", j["Submitted"])
+                for j in win32print.EnumJobs(h, 0, 999, 1)]
+    finally:
+        win32print.ClosePrinter(h)
+    st, attr = info["Status"], info["Attributes"]
+    problems = [txt for bit, txt in STATUS_BITS if st & bit]
+    offline = bool(attr & ATTR_WORK_OFFLINE) or bool(st & (0x80 | 0x1000))
+    if offline and "offline" not in problems:
+        problems.insert(0, "offline")
+    return {"offline": offline, "problems": problems, "jobs": jobs}
+
+
+def delete_jobs(name, job_ids):
+    import win32print
+    h = win32print.OpenPrinter(name)
+    try:
+        for jid in job_ids:
+            win32print.SetJob(h, jid, 0, None, win32print.JOB_CONTROL_DELETE)
+    finally:
+        win32print.ClosePrinter(h)
+
+
+def _printer_dc(printer, devmode):
     import win32gui
     import win32print
     import win32ui
-    from PIL import Image, ImageWin
-
     if devmode is None:
         h = win32print.OpenPrinter(printer)
         devmode = win32print.GetPrinter(h, 2)["pDevMode"]
         win32print.ClosePrinter(h)
-    hdc = win32ui.CreateDCFromHandle(win32gui.CreateDC("WINSPOOL", printer, devmode))
-    dpx, dpy = hdc.GetDeviceCaps(88), hdc.GetDeviceCaps(90)     # LOGPIXELSX/Y
-    area_w, area_h = hdc.GetDeviceCaps(8), hdc.GetDeviceCaps(10)  # HORZRES/VERTRES
+    return win32ui.CreateDCFromHandle(win32gui.CreateDC("WINSPOOL", printer, devmode)), devmode
+
+
+def prepare_print(doc, printer, devmode):
+    """Render every 4x6 page to the exact 1-bit bitmap the printer will receive,
+    and work out exactly where it lands. Nothing is sent to the printer."""
+    from PIL import Image
+    hdc, devmode = _printer_dc(printer, devmode)
+    try:
+        dpx, dpy = hdc.GetDeviceCaps(88), hdc.GetDeviceCaps(90)      # LOGPIXELSX/Y
+        area_w, area_h = hdc.GetDeviceCaps(8), hdc.GetDeviceCaps(10)  # HORZRES/VERTRES
+        phys_w, phys_h = hdc.GetDeviceCaps(110), hdc.GetDeviceCaps(111)  # PHYSICALWIDTH/HEIGHT
+        off_x, off_y = hdc.GetDeviceCaps(112), hdc.GetDeviceCaps(113)    # PHYSICALOFFSETX/Y
+    finally:
+        hdc.DeleteDC()
     w, h = int(4 * dpx), int(6 * dpy)
     shrink = min(1.0, area_w / w, area_h / h)
     w, h = int(w * shrink), int(h * shrink)
     x, y = (area_w - w) // 2, (area_h - h) // 2
 
-    hdc.StartDoc(title)
+    images = []
     aa = pymupdf.TOOLS.show_aa_level()
     pymupdf.TOOLS.set_aa_level(0)        # hard edges: crisp barcodes on thermal heads
     try:
@@ -189,15 +239,42 @@ def print_doc(doc, printer, devmode, title):
             mat = pymupdf.Matrix(w / page.rect.width, h / page.rect.height)
             pix = page.get_pixmap(matrix=mat, colorspace=pymupdf.csGRAY, alpha=False)
             img = Image.frombytes("L", (pix.width, pix.height), pix.samples)
-            img = img.point(lambda v: 255 if v > 160 else 0, mode="1").convert("RGB")
+            images.append(img.point(lambda v: 255 if v > 160 else 0, mode="1").convert("RGB"))
+    finally:
+        pymupdf.TOOLS.set_aa_level(aa["graphics"])
+    form = getattr(devmode, "FormName", "") or ""
+    return {"printer": printer, "devmode": devmode, "images": images,
+            "dpi": (dpx, dpy), "area": (area_w, area_h), "phys": (phys_w, phys_h),
+            "offset": (off_x, off_y), "place": (x, y, w, h), "shrink": shrink, "form": form}
+
+
+def send_print(job, title):
+    """Send the bitmaps from prepare_print() - the very same pixels the preview showed."""
+    from PIL import ImageWin
+    hdc, _ = _printer_dc(job["printer"], job["devmode"])
+    x, y, _w, _h = job["place"]
+    try:
+        hdc.StartDoc(title)
+        for img in job["images"]:
             hdc.StartPage()
             ImageWin.Dib(img).draw(hdc.GetHandleOutput(), (x, y, x + img.width, y + img.height))
             hdc.EndPage()
+        hdc.EndDoc()
     finally:
-        pymupdf.TOOLS.set_aa_level(aa["graphics"])
-    hdc.EndDoc()
-    hdc.DeleteDC()
-    return shrink
+        hdc.DeleteDC()
+
+
+def describe_state(st):
+    """Short text + colour for a printer_state() result."""
+    if st is None:
+        return "status unknown", "gray"
+    n = len(st["jobs"])
+    waiting = f", {n} job{'s' if n != 1 else ''} waiting" if n else ""
+    if st["offline"]:
+        return "PRINTER OFFLINE" + waiting, "#c00000"
+    if st["problems"]:
+        return "Printer: " + ", ".join(st["problems"]) + waiting, "#c06000"
+    return "Printer ready" + waiting, ("#c06000" if n else "#007a00")
 
 
 # ---------------------------------------------------------------- GUI
@@ -276,7 +353,9 @@ class App(tk.Tk):
         pcb.pack(side="left", padx=4)
         pcb.bind("<<ComboboxSelected>>", lambda e: setattr(self, "devmode", None))
         ttk.Button(bot, text="Properties…", command=self.props).pack(side="left")
-        ttk.Button(bot, text="Print", command=self.do_print).pack(side="right")
+        self.pstate_lbl = tk.Label(bot, text="", font=("Segoe UI", 9, "bold"))
+        self.pstate_lbl.pack(side="left", padx=10)
+        ttk.Button(bot, text="Print…", command=self.do_print).pack(side="right")
         ttk.Button(bot, text="Save 4x6 PDF…", command=self.save).pack(side="right", padx=4)
 
         self.status = tk.StringVar(value="Open a PDF to begin.")
@@ -285,6 +364,18 @@ class App(tk.Tk):
 
         if path:
             self.load(path)
+        self.poll_printer()
+
+    def poll_printer(self):
+        """Keep the printer status next to the printer box up to date."""
+        name = self.printer_var.get()
+        try:
+            st = printer_state(name) if name else None
+        except Exception:
+            st = None
+        text, colour = describe_state(st)
+        self.pstate_lbl.configure(text="● " + text, fg=colour)
+        self.after(2000, self.poll_printer)
 
     # -- helpers
     def page_nums(self):
@@ -535,15 +626,200 @@ class App(tk.Tk):
             messagebox.showerror("Print", "No printer selected (is pywin32 installed?)")
             return
         try:
-            shrink = print_doc(self.out, name, self.devmode,
-                               os.path.basename(self.src_path))
+            job = prepare_print(self.out, name, self.devmode)
         except Exception as e:
-            messagebox.showerror("Print failed", str(e))
+            messagebox.showerror("Print failed", f"Could not set up {name}:\n{e}")
             return
-        msg = f"Sent {len(self.out)} page(s) to {name}"
-        if shrink < 1:
-            msg += f"  (shrunk to {shrink * 100:.0f}% to fit printable area)"
-        self.status.set(msg)
+        PrintPreview(self, job, os.path.basename(self.src_path))
+
+
+class PrintPreview(tk.Toplevel):
+    """Shows the exact bitmap(s) that will go to the printer, where they land on
+    the paper, and live printer status. Nothing prints until Print is pressed."""
+    VIEW_H = 640
+
+    def __init__(self, app, job, title):
+        super().__init__(app)
+        self.app, self.job, self.doc_title = app, job, title
+        self.idx = 0
+        self.title(f"Print preview - {job['printer']}")
+        self.transient(app)
+        self.resizable(False, False)
+
+        self.banner = tk.Label(self, text="", font=("Segoe UI", 11, "bold"),
+                               fg="white", padx=10, pady=6, anchor="w", justify="left")
+        self.banner.pack(fill="x")
+
+        body = ttk.Frame(self, padding=8)
+        body.pack(fill="both", expand=True)
+        left = ttk.Frame(body)
+        left.pack(side="left")
+        self.cv = tk.Canvas(left, bg="#808080", highlightthickness=0)
+        self.cv.pack()
+        nav = ttk.Frame(left)
+        nav.pack(fill="x", pady=4)
+        self.prev_btn = ttk.Button(nav, text="◀", width=3, command=lambda: self.show(-1))
+        self.prev_btn.pack(side="left")
+        self.page_lbl = ttk.Label(nav, text="")
+        self.page_lbl.pack(side="left", padx=6)
+        self.next_btn = ttk.Button(nav, text="▶", width=3, command=lambda: self.show(1))
+        self.next_btn.pack(side="left")
+        self.zoom_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(nav, text="Magnify (actual printer dots)", variable=self.zoom_var,
+                        command=lambda: self.show(0)).pack(side="right")
+
+        right = ttk.Frame(body, padding=(12, 0, 0, 0))
+        right.pack(side="left", fill="y")
+        dpx, dpy = job["dpi"]
+        aw, ah = job["area"]
+        pw, ph = job["phys"]
+        x, y, w, h = job["place"]
+        lines = [
+            ("Printer", job["printer"]),
+            ("Paper (driver)", f"{job['form'] or '?'}  {pw / dpx:.2f} x {ph / dpy:.2f} in"),
+            ("Printable area", f"{aw / dpx:.2f} x {ah / dpy:.2f} in  ({aw} x {ah} dots)"),
+            ("Resolution", f"{dpx} x {dpy} dpi"),
+            ("Label prints at", f"{w / dpx:.2f} x {h / dpy:.2f} in  ({w} x {h} dots)"),
+            ("Scale", "100%" if job["shrink"] >= 1 else f"{job['shrink'] * 100:.0f}%  (shrunk to fit)"),
+            ("Pages", str(len(job["images"]))),
+        ]
+        for i, (k, v) in enumerate(lines):
+            ttk.Label(right, text=k + ":", font=("Segoe UI", 9, "bold")).grid(row=i, column=0, sticky="nw", pady=1)
+            ttk.Label(right, text=v, wraplength=260).grid(row=i, column=1, sticky="nw", padx=6, pady=1)
+        warn = []
+        if job["shrink"] < 1:
+            warn.append("The driver's paper is smaller than 4x6, so the label is shrunk. "
+                        "Set paper to 4x6 in Properties… for full size.")
+        if pw > 4.3 * dpx or ph > 6.3 * dpy:
+            warn.append("The driver's paper is larger than 4x6 - check the paper size in Properties….")
+        r = len(lines)
+        if warn:
+            ttk.Label(right, text="\n".join(warn), foreground="#c06000", wraplength=380,
+                      justify="left").grid(row=r, column=0, columnspan=2, sticky="w", pady=(8, 0))
+            r += 1
+        ttk.Label(right, text="Grey = outside the paper; dashed blue = edge of printable area.\n"
+                              "The black & white image is exactly what is sent.",
+                  foreground="#555", justify="left").grid(row=r, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        r += 1
+        self.jobs_lbl = ttk.Label(right, text="", justify="left", wraplength=380)
+        self.jobs_lbl.grid(row=r, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        r += 1
+        self.del_btn = ttk.Button(right, text="Delete waiting jobs", command=self.delete_waiting)
+        self.del_btn.grid(row=r, column=0, columnspan=2, sticky="w", pady=4)
+
+        btns = ttk.Frame(self, padding=8)
+        btns.pack(fill="x")
+        self.print_btn = ttk.Button(btns, text="Print", command=self.do_send)
+        self.print_btn.pack(side="right")
+        ttk.Button(btns, text="Cancel", command=self.destroy).pack(side="right", padx=6)
+        self.bind("<Escape>", lambda e: self.destroy())
+
+        self.pstate = None
+        self.show(0)
+        self.poll()
+        self.grab_set()
+        self.print_btn.focus_set()
+
+    def show(self, step):
+        from PIL import Image, ImageTk
+        n = len(self.job["images"])
+        self.idx = max(0, min(n - 1, self.idx + step))
+        self.page_lbl.configure(text=f"Page {self.idx + 1} of {n}")
+        self.prev_btn.state(["!disabled" if self.idx > 0 else "disabled"])
+        self.next_btn.state(["!disabled" if self.idx < n - 1 else "disabled"])
+
+        # build the whole sheet as the printer sees it, in printer dots
+        pw, ph = self.job["phys"]
+        ox, oy = self.job["offset"]
+        aw, ah = self.job["area"]
+        x, y, w, h = self.job["place"]
+        pw, ph = max(pw, ox + aw), max(ph, oy + ah)
+        sheet = Image.new("RGB", (pw, ph), "white")
+        sheet.paste(self.job["images"][self.idx], (ox + x, oy + y))
+        if self.zoom_var.get():
+            # 2 screen px per printer dot, centred crop of the sheet
+            vw, vh = 560, self.VIEW_H
+            cx, cy = pw // 2, ph // 2
+            box = (cx - vw // 4, cy - vh // 4, cx + vw // 4, cy + vh // 4)
+            view = sheet.crop(box).resize((vw, vh), Image.NEAREST)
+            s, shift = 2.0, (-box[0], -box[1])
+        else:
+            s = self.VIEW_H / ph
+            view = sheet.resize((max(1, int(pw * s)), self.VIEW_H), Image.LANCZOS)
+            shift = (0, 0)
+        self._img = ImageTk.PhotoImage(view)
+        self.cv.configure(width=view.width, height=view.height)
+        self.cv.delete("all")
+        self.cv.create_image(0, 0, image=self._img, anchor="nw")
+        ax0, ay0 = (ox + shift[0]) * s, (oy + shift[1]) * s
+        self.cv.create_rectangle(ax0, ay0, ax0 + aw * s, ay0 + ah * s,
+                                 outline="#2a7fff", dash=(4, 3))
+
+    def destroy(self):
+        if getattr(self, "_after", None):
+            self.after_cancel(self._after)
+            self._after = None
+        super().destroy()
+
+    def poll(self):
+        try:
+            self.pstate = printer_state(self.job["printer"])
+        except Exception as e:
+            self.pstate = None
+            self.banner.configure(text=f"Cannot read printer status: {e}", bg="gray")
+        else:
+            st = self.pstate
+            if st["offline"]:
+                self.banner.configure(
+                    bg="#c00000",
+                    text="PRINTER OFFLINE - is it switched on and plugged in?\n"
+                         "If you print now, the job waits in the Windows queue and prints "
+                         "when the printer comes on.")
+                self.print_btn.configure(text="Print anyway (queue it)")
+            elif st["problems"]:
+                self.banner.configure(bg="#c06000",
+                                      text="Printer problem: " + ", ".join(st["problems"]))
+                self.print_btn.configure(text="Print anyway")
+            else:
+                self.banner.configure(bg="#007a00", text="Printer ready")
+                self.print_btn.configure(text="Print")
+            jobs = st["jobs"]
+            if jobs:
+                lst = "\n".join(f"  • {d}  ({t.astimezone():%b %d %I:%M %p})" for _i, d, t in jobs[:6])
+                self.jobs_lbl.configure(
+                    foreground="#c06000",
+                    text=f"{len(jobs)} job(s) already waiting - these will ALSO print:\n{lst}")
+                self.del_btn.grid()
+            else:
+                self.jobs_lbl.configure(foreground="#555", text="No jobs waiting in the queue.")
+                self.del_btn.grid_remove()
+        self._after = self.after(1500, self.poll)
+
+    def delete_waiting(self):
+        if not self.pstate or not self.pstate["jobs"]:
+            return
+        n = len(self.pstate["jobs"])
+        if not messagebox.askyesno("Delete jobs", f"Delete {n} waiting job(s) from "
+                                   f"{self.job['printer']}?", parent=self):
+            return
+        try:
+            delete_jobs(self.job["printer"], [j[0] for j in self.pstate["jobs"]])
+        except Exception as e:
+            messagebox.showerror("Delete jobs", f"Could not delete: {e}", parent=self)
+
+    def do_send(self):
+        try:
+            send_print(self.job, self.doc_title)
+        except Exception as e:
+            messagebox.showerror("Print failed", str(e), parent=self)
+            return
+        msg = f"Sent {len(self.job['images'])} page(s) to {self.job['printer']}"
+        if self.job["shrink"] < 1:
+            msg += f"  (shrunk to {self.job['shrink'] * 100:.0f}% to fit printable area)"
+        if self.pstate and self.pstate["offline"]:
+            msg += "  - printer OFFLINE: job is waiting in the queue"
+        self.app.status.set(msg)
+        self.destroy()
 
 
 if __name__ == "__main__":
