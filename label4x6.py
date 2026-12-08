@@ -7,12 +7,22 @@ and places it on a 4.00 x 6.00 inch page at 100% scale (vector, via PyMuPDF).
 
 Needs: pymupdf, pillow, pywin32 (for printing).
 Usage: python label4x6.py [file.pdf]
+Installed copy (install.ps1): C:/ProgramData/Label4x6, libraries bundled in its lib folder.
 
 Copyright (C) 2026 Sanborn-Young
 Licensed under the GNU Affero General Public License v3.0 - see LICENSE.
 """
 import os
 import sys
+
+# an installed copy carries its own libraries in ./lib (shared by all Windows users)
+_LIB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "lib")
+if os.path.isdir(_LIB):
+    import site
+    sys.path.insert(0, _LIB)
+    site.addsitedir(_LIB)          # runs pywin32.pth so win32print & co. load
+
+import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
@@ -289,6 +299,15 @@ class App(tk.Tk):
     def __init__(self, path=None):
         super().__init__()
         self.title("Label 4x6")
+        ico = os.path.join(os.path.dirname(os.path.abspath(__file__)), "label4x6.ico")
+        if os.path.exists(ico):
+            try:
+                self.iconbitmap(default=ico)
+            except tk.TclError:
+                pass
+        self.last_dir = os.path.join(os.path.expanduser("~"), "Downloads")
+        self._pstate = None          # latest printer status from the background check
+        self._pchecking = False
         self.src = None
         self.src_path = None
         self.out = None
@@ -367,15 +386,27 @@ class App(tk.Tk):
         self.poll_printer()
 
     def poll_printer(self):
-        """Keep the printer status next to the printer box up to date."""
+        """Keep the printer status next to the printer box up to date. The Windows
+        query runs in a background thread so a slow driver never freezes the window."""
         name = self.printer_var.get()
-        try:
-            st = printer_state(name) if name else None
-        except Exception:
-            st = None
-        text, colour = describe_state(st)
+        if name and not self._pchecking:
+            self._pchecking = True
+
+            def work():
+                try:
+                    st = printer_state(name)
+                except Exception:
+                    st = None
+                self._pstate = (name, st)
+                self._pchecking = False
+            threading.Thread(target=work, daemon=True).start()
+        got = self._pstate
+        if got and got[0] == name:
+            text, colour = describe_state(got[1])
+        else:
+            text, colour = ("checking…", "gray") if name else ("no printer", "gray")
         self.pstate_lbl.configure(text="● " + text, fg=colour)
-        self.after(2000, self.poll_printer)
+        self.after(1000, self.poll_printer)
 
     # -- helpers
     def page_nums(self):
@@ -534,7 +565,9 @@ class App(tk.Tk):
 
     # -- actions
     def open_pdf(self):
-        p = filedialog.askopenfilename(filetypes=[("PDF", "*.pdf"), ("All", "*.*")])
+        p = filedialog.askopenfilename(
+            initialdir=self.last_dir if os.path.isdir(self.last_dir) else None,
+            filetypes=[("PDF", "*.pdf"), ("All", "*.*")])
         if p:
             self.load(p)
 
@@ -545,6 +578,7 @@ class App(tk.Tk):
             messagebox.showerror("Open failed", str(e))
             return
         self.src_path = path
+        self.last_dir = os.path.dirname(os.path.abspath(path))
         self.crops = {}
         self.title(f"Label 4x6 - {os.path.basename(path)}")
         vals = [f"Page {i + 1}" for i in range(len(self.src))]
@@ -762,12 +796,24 @@ class PrintPreview(tk.Toplevel):
         super().destroy()
 
     def poll(self):
-        try:
-            self.pstate = printer_state(self.job["printer"])
-        except Exception as e:
+        if not getattr(self, "_checking", False):
+            self._checking = True
+
+            def work():
+                try:
+                    self._result = ("ok", printer_state(self.job["printer"]))
+                except Exception as e:
+                    self._result = ("err", e)
+                self._checking = False
+            threading.Thread(target=work, daemon=True).start()
+        res = getattr(self, "_result", None)
+        if res is None:
+            self.banner.configure(text="Checking printer…", bg="gray")
+        elif res[0] == "err":
             self.pstate = None
-            self.banner.configure(text=f"Cannot read printer status: {e}", bg="gray")
+            self.banner.configure(text=f"Cannot read printer status: {res[1]}", bg="gray")
         else:
+            self.pstate = res[1]
             st = self.pstate
             if st["offline"]:
                 self.banner.configure(
@@ -793,7 +839,7 @@ class PrintPreview(tk.Toplevel):
             else:
                 self.jobs_lbl.configure(foreground="#555", text="No jobs waiting in the queue.")
                 self.del_btn.grid_remove()
-        self._after = self.after(1500, self.poll)
+        self._after = self.after(500, self.poll)
 
     def delete_waiting(self):
         if not self.pstate or not self.pstate["jobs"]:
@@ -823,4 +869,9 @@ class PrintPreview(tk.Toplevel):
 
 
 if __name__ == "__main__":
+    try:   # own taskbar button + icon instead of grouping under Python
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Label4x6.App")
+    except Exception:
+        pass
     App(sys.argv[1] if len(sys.argv) > 1 else None).mainloop()

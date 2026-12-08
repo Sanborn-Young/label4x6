@@ -37,6 +37,8 @@ this screenshot are sample data.*
 - **Crisp barcodes:** prints in pure black and white with no smoothing, the way
   thermal print heads need it.
 - **Save 4x6 PDF:** saves the result as a vector PDF with an auto-numbered filename.
+- **Start menu shortcut with its own icon:** installs for all Windows accounts
+  (see *Install*).
 
 ## Requirements
 
@@ -54,14 +56,50 @@ this screenshot are sample data.*
    ```
    git clone https://github.com/Sanborn-Young/label4x6.git
    ```
-3. Open a terminal in the project folder and install the packages:
-   ```
-   pip install -r requirements.txt
-   ```
+3. Choose **A** or **B** below.
+
+### A. Start menu shortcut (recommended)
+
+This installs Label 4x6 for every account on the PC, with its own icon in the
+Start menu.
+
+1. Open the project folder in File Explorer.
+2. Right-click **`install.ps1`** and choose **Run with PowerShell**.
+3. Windows asks once for admin rights (UAC). Click **Yes**. They're needed only
+   to add the shortcut to the all-users Start menu.
+4. When it says *Done*, open **Start ▸ Label 4x6**.
+
+What the installer does:
+- copies the program and icon to `C:\ProgramData\Label4x6`
+- downloads its own copy of PyMuPDF, Pillow and pywin32 into
+  `C:\ProgramData\Label4x6\lib`, so it works for users who never installed them
+- checks that the installed copy starts
+- adds the **Label 4x6** shortcut to the Start menu
+
+It needs an internet connection and takes about a minute.
+
+**To update:** replace `label4x6.py` with the new version and run
+`install.ps1` again. The Start menu always runs the installed copy in
+`C:\ProgramData\Label4x6`, not the file in your project folder.
+
+If the PowerShell window closes before you can read an error, run the installer
+from a PowerShell window instead:
+
+```
+powershell -ExecutionPolicy Bypass -File .\install.ps1
+```
+
+### B. Run it with Python
+
+Open a terminal in the project folder and install the packages:
+
+```
+pip install -r requirements.txt
+```
 
 ## How to use
 
-Start the program:
+Start it from **Start ▸ Label 4x6**, or run:
 
 ```
 python label4x6.py
@@ -75,7 +113,8 @@ python label4x6.py "my return label.pdf"
 
 Then:
 
-1. **Open PDF…** and choose your label. If the file has several pages, use
+1. **Open PDF…** and choose your label. It opens in your Downloads folder,
+   where marketplace and carrier labels usually land. If the file has several pages, use
    **Page** to pick the one with the label.
 2. **Check the crop (left side).** The red box is what will print, and anything
    greyed out is left off.
@@ -98,7 +137,10 @@ Or click **Save 4x6 PDF…** to keep a copy of the label.
   than 4x6. Set it to 4x6 in **Properties…**.
 - If the printer shows **OFFLINE**, check that it's switched on and connected.
   If you print anyway, the job waits in the Windows queue and prints when the
-  printer comes back.
+  printer comes back. The print preview lists waiting jobs and has a
+  **Delete waiting jobs** button, so you don't end up with duplicate labels.
+- Offline detection works for USB printers. With **Bluetooth** printers Windows
+  usually reports "ready" even when the printer is switched off.
 - If the print looks too light or too heavy, change the black/white cut-off
   (`v > 160`) in `prepare_print()` inside `label4x6.py`. A lower number gives
   lighter, thinner lines and a higher number gives darker, heavier ones.

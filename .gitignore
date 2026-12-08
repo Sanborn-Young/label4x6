@@ -1,18 +1,29 @@
-# Never commit real labels - they contain names and addresses
+# ---- Personal files: never commit ----
+# Real labels contain names and addresses
 *.pdf
 *.png
 *.jpg
+*.jpeg
 # ...except the cleaned sample screenshot for the README
 !docs/screenshot.png
+
+# Dated working copies and notes (e.g. "261207 label4x6 v05.py", "... APP NOTE.txt")
+[0-9][0-9][0-9][0-9][0-9][0-9]*
+*APP NOTE*
+*app note*
 
 # Originals and before-cleaning copies
 archive/
 
+# ---- Generated files ----
 # Python
 __pycache__/
 *.pyc
 .venv/
 venv/
+
+# Installer's bundled libraries, if copied here
+lib/
 
 # PyInstaller
 build/
